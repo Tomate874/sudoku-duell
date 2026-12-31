@@ -425,7 +425,7 @@ const envHint=()=>WV?'<p class="err">Du bist in einer Vorschau-App. Für das Onl
 const NETMSG='Diese Ansicht kommt nicht ins Internet. Öffne das Spiel über einen Link im Browser (z. B. Chrome) – nicht in einer Datei-Vorschau.';
 function startHtml(){
   return`<h2>Sudoku-Duell</h2><p>Spielt live gegeneinander auf demselben Gitter. Wer eine Zahl zuerst richtig setzt, erobert das Feld.</p>`
-  +`<label class="fld"><span>Dein Name</span><input class="tx" id="iName" maxlength="20" autocomplete="nickname" placeholder="z. B. Alex" value="${esc(myName())}"></label>`
+  +`<label class="fld"><span>Dein Name</span><input class="tx" id="iName" maxlength="20" autocomplete="nickname" placeholder="z. B. Alex"></label>`
   +`<div class="fld"><span>Schwierigkeit</span><div class="row" style="justify-content:flex-start">${diffBtns('pick')}</div></div>`
   +`<div class="row"><button class="btn pri" type="button" data-act="host"${canNet()?'':' disabled'}>Duell erstellen</button><button class="btn" type="button" data-act="solo">Allein üben</button></div>`
   +`<div class="or">oder mit Code beitreten</div>`
@@ -447,7 +447,7 @@ function joinHtml(){
   if(S.full)return`<h2>Dieses Duell ist schon voll</h2><p>Im Raum ${code} spielen bereits zwei. Bitte deinen Freund um einen neuen Link.</p><button class="btn" type="button" data-act="leave">Zur Startseite</button>`;
   if(S.connecting)return`<h2>Verbinde …</h2><p class="sm">Raum ${code}</p>`+(S.err?`<p class="err">${esc(S.err)}</p><p class="sm">Ich versuche es automatisch weiter.</p>`:'')+'<button class="lnk" type="button" data-act="leave">Abbrechen</button>';
   return`<h2>Du wirst herausgefordert</h2><p class="sm">Raum ${code} · Du spielst Blau</p>`
-  +`<label class="fld"><span>Dein Name</span><input class="tx" id="iName" maxlength="20" autocomplete="nickname" placeholder="z. B. Alex" value="${esc(myName())}"></label>`
+  +`<label class="fld"><span>Dein Name</span><input class="tx" id="iName" maxlength="20" autocomplete="nickname" placeholder="z. B. Alex"></label>`
   +`<button class="btn pri" type="button" data-act="join"${canNet()?'':' disabled'}>${S.err?'Nochmal versuchen':'Mitspielen'}</button>`
   +(S.err?`<p class="err">${esc(S.err)}</p>`:'')+envHint()
   +'<button class="lnk" type="button" data-act="leave">Lieber ein eigenes Duell starten</button>';
@@ -489,7 +489,11 @@ function paintOverlay(){
   const ov=$('ov'),o=overlay(),kind=o?o[0]:'',h=o?o[1]:'',cls='ov'+(o?' on '+kind:'');
   if(ov.className!==cls)ov.className=cls;
   $('bbox').classList.toggle('lob',kind==='lob');
-  if(ov.dataset.h!==h){ov.dataset.h=h;ov.innerHTML=h}
+  if(ov.dataset.h!==h){
+    ov.dataset.h=h;ov.innerHTML=h;
+    // Den Namen erst nach dem Zeichnen eintragen, damit Tippen das Feld nie neu aufbaut
+    const n=$('iName');if(n)n.value=myName();
+  }
 }
 function paintMeta(){
   const p=[];
