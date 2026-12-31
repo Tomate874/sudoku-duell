@@ -302,9 +302,20 @@ function relayConn(q,out,wrap,via,peerCid){
   return c;
 }
 
+// Eine "Verbindung" über den PeerJS-Vermittlungsserver selbst (Port 443) – für Netze, die sonst alles sperren
+function pjConn(p,dst,wrap,peerCid){
+  const c={via:'pj',p,dst,cid:peerCid||null,closed:false,got:false,h:{},
+    get open(){return !c.closed&&!p.destroyed&&p.open},
+    on(e,f){(c.h[e]=c.h[e]||[]).push(f)},
+    send(m){if(!c.closed)pjSend(p,dst,m,wrap)},
+    close(){if(c.closed)return;c.closed=true;for(const f of(c.h.close||[]))try{f()}catch(x){}}};
+  return c;
+}
+function pjSend(p,dst,m,wrap){try{if(p&&!p.destroyed&&p.socket)p.socket.send({type:'CANDIDATE',payload:wrap?{sdk:1,c:cid,m}:{sdk:1,m},dst})}catch(e){}}
+
 // ---------- Zustand ----------
 const S={role:null,code:null,peer:null,conn:null,mqs:[],rconns:new Map(),lastSeen:0,ever:false,connecting:false,full:false,over:false,
-  attempt:0,cycle:0,giveUpAt:0,via:null,wantP2P:false,peerEverOpen:false,netWarn:false,syncAt:0,resume:false,status:'',err:'',guestId:null,
+  attempt:0,cycle:0,giveUpAt:0,via:null,want:null,peerEverOpen:false,pjFail:false,gpj:null,netWarn:false,syncAt:0,resume:false,status:'',err:'',guestId:null,
   gid:null,diff:'mittel',given:Array(81).fill(0),nGiven:0,sol:null,cells:{},seq:0,wrong:{a:0,b:0},names:{a:'',b:''},lockUntil:{a:0,b:0},startAt:0,endAt:0,
   sel:null,nm:false,notes:{},pend:{},bad:null,fresh:{},opSel:null,rtt:0,menu:false,hideEnd:false,busy:false,toast:'',toastUntil:0,wasSt:null,wasEn:null,wasOn:null,wake:false};
 {const d=LS.get('sdk-diff');if(typeof d==='string'&&Object.hasOwn(DIFF,d))S.diff=d}
@@ -325,6 +336,12 @@ const loadNotes=gid=>{const n=LS.get('sdk-n-'+gid);return n&&typeof n==='object'
 const topicBase=()=>'sudoku-duell/v1/'+S.code;
 const hostReady=()=>!!(S.peer&&S.peer.open)||S.mqs.some(q=>q.open);
 const netDown=()=>!S.peerEverOpen&&!S.mqs.some(q=>q.everUp);
+function diagHtml(){
+  const pj=S.peer&&S.peer.open?'✓':(S.pjFail||(S.peer&&S.peer.destroyed)?'✗':'…');
+  const mk=q=>q.open?'✓':(q.fails>0?'✗':'…');
+  const parts=[];if(hasPeer())parts.push('Vermittlung '+pj);S.mqs.forEach((q,i)=>parts.push(`Server ${i+1} ${mk(q)}`));
+  return parts.length?`<p class="sm">Verbindungswege: ${parts.join(' · ')}</p>`:'';
+}
 const viaText=()=>S.conn&&S.conn.via?(S.conn.via==='p2p'?'direkt':'über Server'):'';
 
 function scores(){
@@ -439,13 +456,13 @@ function waitHtml(){
   if(WEB)h+=`<p>Schick deinem Freund diesen Link. Sobald er beitritt, startet ein Countdown.</p><div class="link"><input class="tx" id="iLink" readonly value="${esc(inviteLink())}" aria-label="Einladungslink"><button class="btn pri" type="button" data-act="copy">Kopieren</button>${navigator.share?'<button class="btn" type="button" data-act="share">Teilen</button>':''}</div><p class="sm">Oder er gibt diesen Code ein:</p>`;
   else h+='<p>Dein Freund öffnet dieselbe Datei und gibt diesen Code ein:</p>';
   h+=`<div class="code">${S.code.toUpperCase()}</div><p class="sm">${ready?'Raum ist offen':'Raum wird geöffnet …'} · ${DIFF[S.diff].l} · Du spielst Rot</p>`
-  +'<p class="sm">Lass diese Seite geöffnet, bis dein Freund drin ist.</p><button class="lnk" type="button" data-act="leave">Abbrechen</button>';
+  +'<p class="sm">Lass diese Seite geöffnet, bis dein Freund drin ist.</p>'+diagHtml()+'<button class="lnk" type="button" data-act="leave">Abbrechen</button>';
   return h;
 }
 function joinHtml(){
   const code=S.code.toUpperCase();
   if(S.full)return`<h2>Dieses Duell ist schon voll</h2><p>Im Raum ${code} spielen bereits zwei. Bitte deinen Freund um einen neuen Link.</p><button class="btn" type="button" data-act="leave">Zur Startseite</button>`;
-  if(S.connecting)return`<h2>Verbinde …</h2><p class="sm">Raum ${code}</p>`+(S.err?`<p class="err">${esc(S.err)}</p><p class="sm">Ich versuche es automatisch weiter.</p>`:'')+'<button class="lnk" type="button" data-act="leave">Abbrechen</button>';
+  if(S.connecting)return`<h2>Verbinde …</h2><p class="sm">Raum ${code}</p>`+(S.err?`<p class="err">${esc(S.err)}</p><p class="sm">Ich versuche es automatisch weiter.</p>`:'')+diagHtml()+'<button class="lnk" type="button" data-act="leave">Abbrechen</button>';
   return`<h2>Du wirst herausgefordert</h2><p class="sm">Raum ${code} · Du spielst Blau</p>`
   +`<label class="fld"><span>Dein Name</span><input class="tx" id="iName" maxlength="20" autocomplete="nickname" placeholder="z. B. Alex"></label>`
   +`<button class="btn pri" type="button" data-act="join"${canNet()?'':' disabled'}>${S.err?'Nochmal versuchen':'Mitspielen'}</button>`
@@ -480,8 +497,8 @@ function overlay(){
   if(ended())return null;
   if(!online()){
     if(S.over)return['card','<div class="box"><h2>Duell beendet</h2><p>Der Gastgeber hat den Raum geschlossen.</p><button class="btn pri" type="button" data-act="leave">Zur Startseite</button></div>'];
-    if(S.role==='host')return['card',`<div class="box"><h2>Pause</h2><p>${esc(nameOf('b'))} ist gerade nicht verbunden. Sobald die Seite bei ihm wieder offen ist, geht es weiter.</p>${S.netWarn&&!hostReady()?`<p class="err">${NETMSG}</p>`:''}<button class="lnk" type="button" data-act="leave">Raum verlassen</button></div>`];
-    return['card',`<div class="box"><h2>Verbindung weg</h2><p>Verbinde neu mit ${esc(nameOf('a'))} …</p><button class="lnk" type="button" data-act="leave">Raum verlassen</button></div>`];
+    if(S.role==='host')return['card',`<div class="box"><h2>Pause</h2><p>${esc(nameOf('b'))} ist gerade nicht verbunden. Sobald die Seite bei ihm wieder offen ist, geht es weiter.</p>${S.netWarn&&!hostReady()?`<p class="err">${NETMSG}</p>`:''}${diagHtml()}<button class="lnk" type="button" data-act="leave">Raum verlassen</button></div>`];
+    return['card',`<div class="box"><h2>Verbindung weg</h2><p>Verbinde neu mit ${esc(nameOf('a'))} …</p>${diagHtml()}<button class="lnk" type="button" data-act="leave">Raum verlassen</button></div>`];
   }
   return null;
 }
@@ -548,7 +565,7 @@ function startSolo(diff){
 function hostCreate(diff){
   if(!canNet()){toast('Ohne Verbindung geht nur der Übungsmodus.');return}
   closeNet(false);
-  S.role='host';S.code=newCode();S.guestId=null;S.names={a:myName(),b:''};S.ever=false;S.menu=false;
+  S.role='host';S.code=newCode();S.guestId=null;S.gpj=null;S.names={a:myName(),b:''};S.ever=false;S.menu=false;
   setHash(S.code);beat();
   busy(()=>{newPuzzle(diff);S.startAt=0;hostOpen();saveHost()});
 }
@@ -705,7 +722,7 @@ function applyState(m){
 
 // ---------- Netz: Gastgeber ----------
 function closeNet(bye){
-  clearTimeout(S.rt);clearTimeout(S.p2pT);clearTimeout(S.netT);S.wantP2P=false;
+  clearTimeout(S.rt);clearTimeout(S.p2pT);clearTimeout(S.netT);S.want=null;
   if(bye&&S.role==='host')send({t:'bye'});
   const p=S.peer,c=S.conn,mqs=S.mqs;S.peer=null;S.conn=null;S.mqs=[];S.rconns=new Map();
   setTimeout(()=>{try{c&&c.close()}catch(e){}try{p&&p.destroy()}catch(e){}for(const q of mqs)q.close()},250);
@@ -721,10 +738,26 @@ function openHostPeer(){
   if(S.peer){const o=S.peer;S.peer=null;try{o.destroy()}catch(e){}}
   let p;try{p=new Peer(PREFIX+S.code,peerOpts())}catch(e){return}
   S.peer=p;
-  p.on('open',()=>{if(p!==S.peer)return;S.peerEverOpen=true;S.netWarn=false;S.resume=false;paint()});
+  try{p.socket.on('message',d=>hostPJ(p,d))}catch(e){}
+  p.on('open',()=>{if(p!==S.peer)return;S.peerEverOpen=true;S.pjFail=false;S.netWarn=false;S.resume=false;if(S.guestId&&S.gpj&&!live())pjSend(p,S.gpj,{t:'knock'});paint()});
   p.on('connection',c=>{if(p!==S.peer)return;c.via='p2p';c.on('data',m=>hostMsg(c,m));c.on('close',()=>{if(S.conn===c){S.conn=null;paint()}});c.on('error',()=>{})});
   p.on('disconnected',()=>{setTimeout(()=>{if(p===S.peer&&!p.destroyed&&p.disconnected)try{p.reconnect()}catch(e){}},2000)});
   p.on('error',e=>peerErr(p,e));
+}
+function hostPJ(p,d){
+  if(p!==S.peer||S.role!=='host'||!d||d.type!=='CANDIDATE'||typeof d.src!=='string'||d.src.length>80)return;
+  const pl=d.payload;
+  if(!pl||pl.sdk!==1||typeof pl.c!=='string'||!/^[a-z0-9]{16}$/.test(pl.c)||!pl.m||typeof pl.m!=='object')return;
+  const key='pj|'+d.src+'|'+pl.c;let c=S.rconns.get(key);
+  if(pl.m.t==='hello'){
+    if(pl.m.id!==pl.c)return;
+    if(c)c.close();
+    c=pjConn(p,d.src,false,pl.c);S.rconns.set(key,c);
+    c.on('close',()=>{if(S.conn===c){S.conn=null;paint()}});
+  }
+  if(!c)return;
+  hostMsg(c,pl.m);
+  if(pl.m.t==='hello'&&S.conn===c){S.gpj=d.src;saveHost()}
 }
 function hostRelay(q,i,s){
   if(S.role!=='host'||!S.mqs.includes(q))return;
@@ -742,12 +775,13 @@ function hostRelay(q,i,s){
 
 // ---------- Netz: Gast ----------
 function methods(){
-  const l=[];if(hasPeer())l.push('p2p');if(hasWS)BROKERS.forEach((u,i)=>l.push('mq'+i));
+  const l=[];if(hasPeer())l.push('p2p');if(hasWS)BROKERS.forEach((u,i)=>l.push('mq'+i));if(hasPeer())l.push('pj');
   return S.via&&l.includes(S.via)?[S.via,...l.filter(x=>x!==S.via)]:l;
 }
 function guestConnect(){
   if(!canNet())return;
   S.connecting=true;S.err='';S.giveUpAt=Date.now()+180000;S.attempt=0;S.cycle=0;LS.set('sdk-join',S.code);
+  {const v=LS.get('sdk-via');if(!S.via&&v&&v.code===S.code&&typeof v.via==='string'&&/^(p2p|pj|mq\d)$/.test(v.via))S.via=v.via}
   if(hasWS&&!S.mqs.length)S.mqs=BROKERS.map(u=>{const q=new MQ(u);q.sub(topicBase()+'/d/'+cid);q.on('msg',(t,s)=>guestRelay(q,s));return q});
   paint();tryNext();
 }
@@ -766,7 +800,7 @@ function tryNext(){
     paint();S.rt=setTimeout(tryNext,S.ever?2000:3000);return;
   }
   const m=l[S.attempt++];
-  if(m==='p2p')attemptP2P();else attemptRelay(+m.slice(2));
+  if(m==='p2p'||m==='pj')needPeer(m);else attemptRelay(+m.slice(2));
 }
 function setConn(c){
   if(S.conn&&S.conn!==c){const o=S.conn;S.conn=null;clearTimeout(o.timer);try{o.close()}catch(e){}}
@@ -780,22 +814,44 @@ function connClosed(c){
 }
 function guestData(c,m){
   if(S.conn!==c||!m||typeof m!=='object')return;
-  if(m.t==='state'&&!c.got){c.got=true;clearTimeout(c.timer);S.via=c.via;S.attempt=0;S.cycle=0;S.status='';S.err=''}
+  if(m.t==='state'&&!c.got){c.got=true;clearTimeout(c.timer);S.via=c.via;LS.set('sdk-via',{code:S.code,via:c.via});S.attempt=0;S.cycle=0;S.status='';S.err=''}
   if(m.t==='state'&&!S.ever){S.ever=true;S.connecting=false}
   if(m.t==='full')clearTimeout(c.timer);
   guestMsg(m);
 }
-function attemptP2P(){
+function needPeer(kind){
+  const go=()=>kind==='p2p'?startP2P():startPJ();
   const p=S.peer;
-  if(p&&!p.destroyed&&p.open){startP2P();return}
+  if(p&&!p.destroyed&&p.open){go();return}
   if(!p||p.destroyed)makeGuestPeer();else if(p.disconnected)try{p.reconnect()}catch(e){}
-  S.wantP2P=true;clearTimeout(S.p2pT);
-  S.p2pT=setTimeout(()=>{if(S.wantP2P){S.wantP2P=false;tryNext()}},4000);
+  S.want=kind;clearTimeout(S.p2pT);
+  S.p2pT=setTimeout(()=>{if(S.want===kind){S.want=null;tryNext()}},4000);
+}
+function startPJ(){
+  if(S.role!=='guest'||!S.peer)return;
+  const c=pjConn(S.peer,PREFIX+S.code,true);setConn(c);
+  c.send({t:'hello',id:cid,name:myName()});
+  c.timer=setTimeout(()=>failAttempt(c),4500);
+}
+function guestPJ(p,d){
+  if(p!==S.peer||S.role!=='guest'||!d||d.type!=='CANDIDATE'||d.src!==PREFIX+S.code)return;
+  const pl=d.payload;if(!pl||pl.sdk!==1||!pl.m||typeof pl.m!=='object')return;
+  if(pl.m.t==='knock'){onKnock();return}
+  const c=S.conn;if(!c||c.via!=='pj'||c.closed)return;
+  guestData(c,pl.m);
+}
+// Der Gastgeber war kurz weg und ist wieder da: sofort neu anmelden
+function onKnock(){
+  if(S.role!=='guest'||!S.ever||S.full||S.over)return;
+  const c=S.conn;
+  if(c&&c.got&&c.open){c.send({t:'hello',id:cid,name:myName()});return}
+  S.attempt=0;if(c){S.conn=null;clearTimeout(c.timer);try{c.close()}catch(e){}}tryNext();
 }
 function makeGuestPeer(){
   let p;try{p=new Peer(peerOpts())}catch(e){S.peer=null;return}
   S.peer=p;
-  p.on('open',()=>{if(p!==S.peer)return;S.peerEverOpen=true;if(S.wantP2P){S.wantP2P=false;clearTimeout(S.p2pT);startP2P()}});
+  try{p.socket.on('message',d=>guestPJ(p,d))}catch(e){}
+  p.on('open',()=>{if(p!==S.peer)return;S.peerEverOpen=true;S.pjFail=false;if(S.want){const k=S.want;S.want=null;clearTimeout(S.p2pT);k==='p2p'?startP2P():startPJ()}});
   p.on('disconnected',()=>{setTimeout(()=>{if(p===S.peer&&!p.destroyed&&p.disconnected)try{p.reconnect()}catch(e){}},2000)});
   p.on('error',e=>peerErr(p,e));
 }
@@ -813,6 +869,7 @@ function startP2P(){
 function attemptRelay(i){
   const q=S.mqs[i];if(!q){tryNext();return}
   q.kick();
+  if(!q.open&&q.fails>0){tryNext();return}
   const c=relayConn(q,topicBase()+'/up',true,'mq'+i);setConn(c);
   const hello=()=>{if(S.conn===c&&!c.got&&!c.closed)c.send({t:'hello',id:cid,name:myName()})};
   if(q.open)hello();else{const f=()=>{q.off('up',f);hello()};q.on('up',f)}
@@ -821,13 +878,7 @@ function attemptRelay(i){
 function guestRelay(q,s){
   let m;try{m=JSON.parse(s)}catch(e){return}
   const c=S.conn;
-  if(m&&m.t==='knock'){
-    // Der Gastgeber war kurz weg und ist wieder da: sofort neu anmelden
-    if(S.role!=='guest'||!S.ever||S.full||S.over)return;
-    if(c&&c.got&&c.open){if(c.q===q)c.send({t:'hello',id:cid,name:myName()});return}
-    const i=S.mqs.indexOf(q);if(i<0)return;
-    S.via='mq'+i;S.attempt=0;if(c){S.conn=null;clearTimeout(c.timer);try{c.close()}catch(e){}}tryNext();return;
-  }
+  if(m&&m.t==='knock'){onKnock();return}
   if(!c||c.q!==q||c.closed)return;
   guestData(c,m);
 }
@@ -835,8 +886,9 @@ function peerErr(p,e){
   if(p!==S.peer)return;
   const t=e&&e.type;
   if(S.role==='guest'){
-    if(t==='peer-unavailable'){const c=S.conn;if(c&&c.via==='p2p'&&!c.got)failAttempt(c);return}
-    if(S.wantP2P){S.wantP2P=false;clearTimeout(S.p2pT);tryNext()}
+    if(t==='peer-unavailable'){const c=S.conn;if(c&&(c.via==='p2p'||c.via==='pj')&&!c.got)failAttempt(c);return}
+    S.pjFail=true;
+    if(S.want){S.want=null;clearTimeout(S.p2pT);tryNext()}
     setTimeout(()=>{if(p!==S.peer)return;if(p.destroyed)S.peer=null;else if(p.disconnected)try{p.reconnect()}catch(x){}},4000);
     return;
   }
@@ -846,6 +898,8 @@ function peerErr(p,e){
       else{S.code=newCode();setHash(S.code);saveHost();hostOpen();paint()}
       return;
     }
+    if(t==='peer-unavailable')return;
+    S.pjFail=true;
     setTimeout(()=>{if(p!==S.peer||S.role!=='host')return;if(p.destroyed)openHostPeer();else if(p.disconnected)try{p.reconnect()}catch(x){}},4000);
   }
 }
@@ -868,10 +922,10 @@ const clearHash=()=>{try{history.replaceState(null,'',location.href.split('#')[0
 
 // Gastgeber-Spielstand sichern, damit ein Neuladen das Duell nicht beendet
 let svT=0;
+function saveHostNow(){if(S.role==='host'&&S.gid)LS.set('sdk-host',{v:1,code:S.code,gid:S.gid,diff:S.diff,given:S.given.join(''),sol:S.sol.join(''),cells:S.cells,seq:S.seq,wrong:S.wrong,names:S.names,startAt:S.startAt,endAt:S.endAt,guestId:S.guestId,gpj:S.gpj,at:Date.now()})}
 function saveHost(){
   if(S.role!=='host')return;
-  clearTimeout(svT);
-  svT=setTimeout(()=>{if(S.role==='host'&&S.gid)LS.set('sdk-host',{v:1,code:S.code,gid:S.gid,diff:S.diff,given:S.given.join(''),sol:S.sol.join(''),cells:S.cells,seq:S.seq,wrong:S.wrong,names:S.names,startAt:S.startAt,endAt:S.endAt,guestId:S.guestId,at:Date.now()})},200);
+  clearTimeout(svT);svT=setTimeout(saveHostNow,200);
 }
 function loadHost(){
   const h=LS.get('sdk-host');
@@ -887,6 +941,7 @@ function resumeHost(h){
   S.names={a:cleanName(h.names&&h.names.a),b:cleanName(h.names&&h.names.b)};
   S.startAt=typeof h.startAt==='number'?h.startAt:0;S.endAt=typeof h.endAt==='number'?h.endAt:0;
   S.guestId=typeof h.guestId==='string'?h.guestId:null;S.ever=!!S.guestId;S.resume=true;
+  S.gpj=typeof h.gpj==='string'&&h.gpj.length<=80?h.gpj:null;
   setHash(S.code);beat();
   if(canNet())hostOpen();
 }
@@ -896,7 +951,12 @@ setInterval(()=>{
   beat();
   if(S.conn&&S.conn.open)send({t:'ping',x:Date.now(),gid:S.gid,q:S.seq,w:[S.wrong.a,S.wrong.b]});
 },2000);
-addEventListener('pagehide',()=>{if(S.role==='host')saveHost()});
+addEventListener('pagehide',()=>{
+  if(S.role!=='host')return;
+  clearTimeout(svT);saveHostNow();
+  // Beim Schließen den "Tab ist aktiv"-Vermerk entfernen, damit ein sofortiges Wiederöffnen das Duell übernimmt
+  const al=LS.get('sdk-alive');if(al&&al.tab===tab)LS.del('sdk-alive');
+});
 document.addEventListener('visibilitychange',()=>{
   if(document.visibilityState!=='visible')return;
   const p=S.peer;if(p&&!p.destroyed&&p.disconnected)try{p.reconnect()}catch(e){}
