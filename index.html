@@ -111,6 +111,7 @@ main.nogame{grid-template-areas:"board more" "board more" "board more"}
 <section class="boardwrap">
 <div class="boardbox lob" id="bbox"><div class="board" id="board" role="grid" aria-label="Sudoku-Gitter"></div><div class="ov on lob" id="ov"><h2>Sudoku-Duell</h2><p>Wird geladen …</p></div></div>
 <p class="msg" id="msg" aria-live="polite"></p>
+<pre id="dbg" style="font-size:12px;white-space:pre-wrap;max-width:100%;margin:0"></pre>
 </section>
 
 <style>
@@ -227,6 +228,8 @@ function peerOpts(){
 }
 const hasPeer=()=>typeof window.Peer==='function'&&Q.get('p2p')!=='0';
 const hasWS=typeof WebSocket==='function'&&Q.get('relay')!=='0';
+const DBG=Q.get('debug')==='1',dlog=[];
+function dbg(...a){if(!DBG)return;const t=new Date().toISOString().slice(11,19);dlog.push(t+' '+a.map(x=>typeof x==='string'?x:JSON.stringify(x)).join(' '));if(dlog.length>40)dlog.shift();const el=document.getElementById('dbg');if(el)el.textContent=dlog.join('\n')}
 const canNet=()=>hasPeer()||hasWS;
 const cleanName=n=>String(n==null?'':n).replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g,'').trim().slice(0,20);
 const validIdx=i=>Number.isInteger(i)&&i>=0&&i<81?i:null;
@@ -311,7 +314,7 @@ function pjConn(p,dst,wrap,peerCid){
     close(){if(c.closed)return;c.closed=true;for(const f of(c.h.close||[]))try{f()}catch(x){}}};
   return c;
 }
-function pjSend(p,dst,m,wrap){try{if(p&&!p.destroyed&&p.socket)p.socket.send({type:'CANDIDATE',payload:wrap?{sdk:1,c:cid,m}:{sdk:1,m},dst})}catch(e){}}
+function pjSend(p,dst,m,wrap){dbg('pj ->',m&&m.t,dst);try{if(p&&!p.destroyed&&p.socket)p.socket.send({type:'CANDIDATE',payload:wrap?{sdk:1,c:cid,m}:{sdk:1,m},dst})}catch(e){}}
 
 // ---------- Zustand ----------
 const S={role:null,code:null,peer:null,conn:null,mqs:[],rconns:new Map(),lastSeen:0,ever:false,connecting:false,full:false,over:false,
@@ -739,12 +742,13 @@ function openHostPeer(){
   let p;try{p=new Peer(PREFIX+S.code,peerOpts())}catch(e){return}
   S.peer=p;
   try{p.socket.on('message',d=>hostPJ(p,d))}catch(e){}
-  p.on('open',()=>{if(p!==S.peer)return;S.peerEverOpen=true;S.pjFail=false;S.netWarn=false;S.resume=false;if(S.guestId&&S.gpj&&!live())pjSend(p,S.gpj,{t:'knock'});paint()});
-  p.on('connection',c=>{if(p!==S.peer)return;c.via='p2p';c.on('data',m=>hostMsg(c,m));c.on('close',()=>{if(S.conn===c){S.conn=null;paint()}});c.on('error',()=>{})});
+  p.on('open',id=>{if(p!==S.peer)return;dbg('host peer open',id);S.peerEverOpen=true;S.pjFail=false;S.netWarn=false;S.resume=false;if(S.guestId&&S.gpj&&!live())pjSend(p,S.gpj,{t:'knock'});paint()});
+  p.on('connection',c=>{if(p!==S.peer)return;dbg('host p2p connection');c.via='p2p';c.on('data',m=>hostMsg(c,m));c.on('close',()=>{if(S.conn===c){S.conn=null;paint()}});c.on('error',()=>{})});
   p.on('disconnected',()=>{setTimeout(()=>{if(p===S.peer&&!p.destroyed&&p.disconnected)try{p.reconnect()}catch(e){}},2000)});
   p.on('error',e=>peerErr(p,e));
 }
 function hostPJ(p,d){
+  if(d&&d.type)dbg('host <-',d.type,d.payload&&d.payload.m&&d.payload.m.t||'');
   if(p!==S.peer||S.role!=='host'||!d||d.type!=='CANDIDATE'||typeof d.src!=='string'||d.src.length>80)return;
   const pl=d.payload;
   if(!pl||pl.sdk!==1||typeof pl.c!=='string'||!/^[a-z0-9]{16}$/.test(pl.c)||!pl.m||typeof pl.m!=='object')return;
@@ -799,14 +803,14 @@ function tryNext(){
     }else S.status='Verbindung zum Gastgeber verloren – verbinde neu …';
     paint();S.rt=setTimeout(tryNext,S.ever?2000:3000);return;
   }
-  const m=l[S.attempt++];
+  const m=l[S.attempt++];dbg('try',m);
   if(m==='p2p'||m==='pj')needPeer(m);else attemptRelay(+m.slice(2));
 }
 function setConn(c){
   if(S.conn&&S.conn!==c){const o=S.conn;S.conn=null;clearTimeout(o.timer);try{o.close()}catch(e){}}
   S.conn=c;
 }
-function failAttempt(c){if(S.conn!==c||c.got)return;clearTimeout(c.timer);S.conn=null;try{c.close()}catch(e){}tryNext()}
+function failAttempt(c){if(S.conn!==c||c.got)return;dbg('fail',c.via);clearTimeout(c.timer);S.conn=null;try{c.close()}catch(e){}tryNext()}
 function connClosed(c){
   if(S.conn!==c)return;clearTimeout(c.timer);S.conn=null;
   if(c.got){S.attempt=0;S.status='Verbindung zum Gastgeber verloren – verbinde neu …';paint();S.rt=setTimeout(tryNext,800)}
@@ -814,7 +818,7 @@ function connClosed(c){
 }
 function guestData(c,m){
   if(S.conn!==c||!m||typeof m!=='object')return;
-  if(m.t==='state'&&!c.got){c.got=true;clearTimeout(c.timer);S.via=c.via;LS.set('sdk-via',{code:S.code,via:c.via});S.attempt=0;S.cycle=0;S.status='';S.err=''}
+  if(m.t==='state'&&!c.got){dbg('state via',c.via);c.got=true;clearTimeout(c.timer);S.via=c.via;LS.set('sdk-via',{code:S.code,via:c.via});S.attempt=0;S.cycle=0;S.status='';S.err=''}
   if(m.t==='state'&&!S.ever){S.ever=true;S.connecting=false}
   if(m.t==='full')clearTimeout(c.timer);
   guestMsg(m);
@@ -834,6 +838,7 @@ function startPJ(){
   c.timer=setTimeout(()=>failAttempt(c),4500);
 }
 function guestPJ(p,d){
+  if(d&&d.type&&d.type!=='HEARTBEAT')dbg('guest <-',d.type,d.payload&&d.payload.m&&d.payload.m.t||'',d.src||'');
   if(p!==S.peer||S.role!=='guest'||!d||d.type!=='CANDIDATE'||d.src!==PREFIX+S.code)return;
   const pl=d.payload;if(!pl||pl.sdk!==1||!pl.m||typeof pl.m!=='object')return;
   if(pl.m.t==='knock'){onKnock();return}
@@ -851,7 +856,7 @@ function makeGuestPeer(){
   let p;try{p=new Peer(peerOpts())}catch(e){S.peer=null;return}
   S.peer=p;
   try{p.socket.on('message',d=>guestPJ(p,d))}catch(e){}
-  p.on('open',()=>{if(p!==S.peer)return;S.peerEverOpen=true;S.pjFail=false;if(S.want){const k=S.want;S.want=null;clearTimeout(S.p2pT);k==='p2p'?startP2P():startPJ()}});
+  p.on('open',id=>{if(p!==S.peer)return;dbg('guest peer open',id);S.peerEverOpen=true;S.pjFail=false;if(S.want){const k=S.want;S.want=null;clearTimeout(S.p2pT);k==='p2p'?startP2P():startPJ()}});
   p.on('disconnected',()=>{setTimeout(()=>{if(p===S.peer&&!p.destroyed&&p.disconnected)try{p.reconnect()}catch(e){}},2000)});
   p.on('error',e=>peerErr(p,e));
 }
@@ -884,7 +889,7 @@ function guestRelay(q,s){
 }
 function peerErr(p,e){
   if(p!==S.peer)return;
-  const t=e&&e.type;
+  const t=e&&e.type;dbg('peer error',t||String(e));
   if(S.role==='guest'){
     if(t==='peer-unavailable'){const c=S.conn;if(c&&(c.via==='p2p'||c.via==='pj')&&!c.got)failAttempt(c);return}
     S.pjFail=true;
